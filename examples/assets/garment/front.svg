@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 720 720">
+  <rect width="720" height="720" fill="#ffffff"/>
+  <path d="M250 140 L470 140 L560 244 L518 584 L202 584 L160 244 Z" fill="#1f2937"/>
+  <path d="M286 140 L360 222 L434 140" fill="none" stroke="#f8fafc" stroke-width="16" stroke-linecap="round"/>
+  <line x1="360" y1="240" x2="360" y2="560" stroke="#60a5fa" stroke-width="10" stroke-linecap="round"/>
+  <text x="40" y="80" font-size="42" font-family="Segoe UI, Arial, sans-serif" fill="#0f172a">Garment Front</text>
+</svg>

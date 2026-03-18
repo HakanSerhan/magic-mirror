@@ -1,0 +1,30 @@
+{
+  "job_name": "demo-jacket-catvton-lite",
+  "output_root": "../runs",
+  "subject_views": {
+    "front": "../smoke_assets/front.png",
+    "left": "../smoke_assets/left.png",
+    "back": "../smoke_assets/back.png",
+    "right": "../smoke_assets/right.png"
+  },
+  "garment": {
+    "front_image": "../smoke_assets/garment_front.png",
+    "back_image": "../smoke_assets/garment_back.png",
+    "category": "jacket",
+    "layer": "outerwear",
+    "style_notes": "matte black structured jacket",
+    "fit_notes": "regular fit",
+    "target_regions": [
+      "upper"
+    ]
+  },
+  "adapter": {
+    "kind": "local_http",
+    "settings": {
+      "base_url": "http://127.0.0.1:8189",
+      "output_format": "png",
+      "frame_count": "8",
+      "timeout_seconds": "1800"
+    }
+  }
+}

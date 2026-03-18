@@ -1,0 +1,27 @@
+{
+  "job_name": "demo-jacket",
+  "output_root": "../runs",
+  "subject_views": {
+    "front": "assets/subject/front.svg",
+    "left": "assets/subject/left.svg",
+    "back": "assets/subject/back.svg",
+    "right": "assets/subject/right.svg"
+  },
+  "garment": {
+    "front_image": "assets/garment/front.svg",
+    "back_image": "assets/garment/back.svg",
+    "category": "jacket",
+    "layer": "outerwear",
+    "style_notes": "matte black structured jacket",
+    "fit_notes": "regular fit",
+    "target_regions": [
+      "upper"
+    ]
+  },
+  "adapter": {
+    "kind": "mock_svg",
+    "settings": {
+      "frame_count": "12"
+    }
+  }
+}

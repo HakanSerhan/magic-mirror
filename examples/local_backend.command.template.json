@@ -1,0 +1,40 @@
+{
+  "mode": "command",
+  "note": "Replace my_real_model_runner.py with your actual local inference script or executable.",
+  "view_command": [
+    "python",
+    "my_real_model_runner.py",
+    "--subject",
+    "{subject_image}",
+    "--garment-front",
+    "{garment_front}",
+    "--garment-back",
+    "{garment_back}",
+    "--output",
+    "{output}",
+    "--prompt",
+    "{prompt}",
+    "--category",
+    "{category}",
+    "--layer",
+    "{layer}"
+  ],
+  "orbit_command": [
+    "python",
+    "my_real_model_runner.py",
+    "--subject",
+    "{subject_front}",
+    "--garment-front",
+    "{garment_front}",
+    "--garment-back",
+    "{garment_back}",
+    "--output",
+    "{output}",
+    "--prompt",
+    "{prompt}",
+    "--yaw",
+    "{yaw}",
+    "--frame-index",
+    "{frame_index}"
+  ]
+}
