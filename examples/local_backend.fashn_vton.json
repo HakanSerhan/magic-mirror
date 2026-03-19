@@ -1,0 +1,13 @@
+{
+  "mode": "fashn_vton",
+  "settings": {
+    "weights_dir": "./weights/fashn-vton-1.5",
+    "device": "cuda",
+    "num_timesteps": "30",
+    "guidance_scale": "2.0",
+    "garment_photo_type": "auto",
+    "segmentation_free": true,
+    "compile_model": true
+  },
+  "note": "FASHN VTON 1.5 -- 30 steps, guidance 2.0, segmentation_free"
+}

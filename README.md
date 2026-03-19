@@ -1,247 +1,139 @@
-# Virtual Try-On PoC
+# Magic Mirror — Virtual Try-On
 
-This repository contains a standard-library-only PoC for a consistent multi-view try-on workflow.
+AI-powered virtual garment try-on running fully offline with **FASHN VTON 1.5**.
 
-The PoC accepts:
-- 4 subject photos: `front`, `left`, `back`, `right`
-- 2 garment photos: `front`, `back`
-- garment metadata: category, layer, notes
+Upload a person photo and garment images, and Magic Mirror renders realistic try-on results using diffusion-based inference on your local GPU.
 
-It produces:
-- a staged job package under `runs/<job_id>/`
-- 4 consistent render outputs
-- orbit frames for a pseudo-video preview
-- HTML previews and JSON manifests
+## Features
 
-The default renderer is `mock_svg`. The repository also supports two real integration paths for local inference:
-- `local_http`
-- `command`
+### 4 Side Try-On
+Provide 4 subject photos (front, left, back, right) and 2 garment photos (front, back). The pipeline renders all 4 views with consistent garment identity, plus optional orbit animation frames.
 
-There is now a third local backend mode for an actual model:
-- `catvton_lite`
+### Quick Try-On
+Upload a single person photo and one or more garments. The system auto-detects garment categories (tops / bottoms / one-pieces) and renders a single high-quality result. Optionally provide front and back garment photos.
 
-## What Runs Now
+### Outfit Builder
+Select one person photo and multiple garment items (shirt, pants, jacket, etc.). The pipeline applies garments sequentially in the correct order (bottoms → tops → one-pieces), chaining each result as input for the next layer.
 
-This repository already includes a local UI and runs fully offline with the standard library.
+## Tech Stack
 
-Current state:
-- local upload UI exists
-- local job runner exists
-- local HTML preview exists
-- no external Python packages are required
-- no internet access is required
-- a real local model can now be connected through `local_http` or `command`
+- **Model**: [FASHN VTON 1.5](https://github.com/fashn-AI/fashn-vton) — maskless virtual try-on, 972M parameters
+- **Inference**: PyTorch + CUDA, ~5-10s per render on RTX-class GPU
+- **Backend**: Python HTTP server for GPU inference (port 8189)
+- **Frontend**: Python HTTP server with SPA web UI (port 8188)
+- **No external services** — everything runs locally
 
-What you need right now:
-- Python `3.10+`
-- a browser
-- 4 subject images: `front`, `left`, `back`, `right`
-- 2 garment images: `front`, `back`
+## Requirements
+
+- Python 3.10+
+- NVIDIA GPU with 8+ GB VRAM (12 GB+ recommended)
+- CUDA 12.x
+- A modern browser
 
 ## Quick Start
 
-1. Create a job JSON based on [examples/job.json](/c:/Users/Emirhan/Desktop/VirtualTryOn/examples/job.json).
-2. Run:
+### 1. Set up the environment
 
 ```powershell
-python scripts/run_job.py --job examples/job.json
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
-3. Open the generated preview:
-
-```text
-runs/<job_id>/index.html
-```
-
-## Upload UI
-
-Run the local web UI:
+### 2. Install FASHN VTON weights
 
 ```powershell
-python scripts/run_server.py --host 127.0.0.1 --port 8080
+powershell -ExecutionPolicy Bypass -File scripts/install_fashn_vton.ps1
 ```
 
-Then open `http://127.0.0.1:8080`.
-
-The UI now lets you choose:
-- `Mock SVG`
-- `Local HTTP Backend`
-- `Direct Command`
-
-For a real local model, keep using `Local HTTP Backend` and point it to a backend started with `catvton_lite`.
-
-## Environment Check
-
-You can inspect the current machine readiness with:
+### 3. Start the backend (GPU inference server)
 
 ```powershell
-python scripts/check_env.py
+.venv\Scripts\python.exe scripts/run_local_backend.py --config examples/local_backend.fashn_vton.json --port 8189
 ```
 
-The script reports two things:
-- whether the current machine is ready for the mock UI PoC
-- whether the current machine is ready for a real local AI backend
+Wait for "backend serving on http://127.0.0.1:8189" and model loading to complete.
 
-## What This PoC Solves
-
-- keeps all 4 views under one shared garment identity
-- generates deterministic view seeds from the same garment token
-- stages all inputs/outputs in one reproducible job folder
-- leaves a clean adapter seam for a real model backend
-
-## Where A Real Model Fits
-
-Replace or extend `mock_svg` with an adapter that calls:
-- a local diffusion pipeline
-- a separate GPU inference service
-- a command-line model runner
-
-The adapter interface lives in [virtual_tryon_poc/adapters/base.py](/c:/Users/Emirhan/Desktop/VirtualTryOn/virtual_tryon_poc/adapters/base.py).
-
-Key integration files:
-- [virtual_tryon_poc/adapters/http_adapter.py](/c:/Users/Emirhan/Desktop/VirtualTryOn/virtual_tryon_poc/adapters/http_adapter.py)
-- [virtual_tryon_poc/local_backend.py](/c:/Users/Emirhan/Desktop/VirtualTryOn/virtual_tryon_poc/local_backend.py)
-- [scripts/run_local_backend.py](/c:/Users/Emirhan/Desktop/VirtualTryOn/scripts/run_local_backend.py)
-- [virtual_tryon_poc/model_backends/catvton_lite.py](/c:/Users/Emirhan/Desktop/VirtualTryOn/virtual_tryon_poc/model_backends/catvton_lite.py)
-
-## Local Backend Modes
-
-`mock_svg` mode works immediately and is useful for validating the local UI to local backend path:
+### 4. Start the UI server
 
 ```powershell
-python scripts/run_local_backend.py --config examples/local_backend.mock.json
-python scripts/run_server.py --host 127.0.0.1 --port 8080
+.venv\Scripts\python.exe scripts/run_server.py --port 8188
 ```
 
-Then choose `Local HTTP Backend` in the UI and keep `SVG` as the output format.
+### 5. Open the UI
 
-`catvton_lite` mode is the first real-model backend in this repo. It wraps the official [CatVTON](https://github.com/Zheng-Chong/CatVTON) code under [third_party/CatVTON](/c:/Users/Emirhan/Desktop/VirtualTryOn/third_party/CatVTON), but uses a heuristic mask fallback so it can at least be tested on Windows without DensePose/SCHP.
+Navigate to `http://127.0.0.1:8188` in your browser.
 
-Important constraints for `catvton_lite`:
-- non-commercial license inherited from CatVTON
-- quality is limited because heuristic masks replace the official automasker
-- `4 GB` VRAM may still be too tight; low resolution and fewer steps are configured to maximize the chance of a run
-- the first run downloads model weights from Hugging Face
+## Project Structure
 
-Suggested test commands:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_catvton_lite.ps1
-python scripts/run_local_backend.py --config examples/local_backend.catvton_lite.json --port 8189
-python scripts/run_server.py --host 127.0.0.1 --port 8080 --default-backend-url http://127.0.0.1:8189
+```
+magic-mirror/
+├── virtual_tryon_poc/
+│   ├── adapters/           # Backend adapter interfaces (http, command)
+│   ├── model_backends/     # FASHN VTON worker implementation
+│   ├── domain.py           # Core data structures (JobSpec, etc.)
+│   ├── pipeline.py         # Job orchestration & rendering pipeline
+│   ├── server.py           # HTTP server, API endpoints, job management
+│   ├── templates.py        # SPA web UI (HTML/CSS/JS)
+│   ├── local_backend.py    # Local GPU inference server
+│   └── storage.py          # File system utilities
+├── scripts/
+│   ├── run_server.py       # Start the UI server
+│   ├── run_local_backend.py # Start the GPU backend
+│   └── install_fashn_vton.ps1 # Download model weights
+├── examples/               # Config templates
+├── tests/                  # Test suite
+└── smoke_assets/           # Placeholder images for testing
 ```
 
-Or with CLI only:
+## API Endpoints
 
-```powershell
-python scripts/run_job.py --job examples/job.catvton_lite.json
-```
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET`  | `/` | Web UI |
+| `POST` | `/jobs` | Submit 4 Side Try-On job |
+| `POST` | `/outfit` | Submit Outfit Builder job |
+| `POST` | `/quick-outfit` | Submit Quick Try-On job |
+| `GET`  | `/api/jobs/running` | List running jobs with progress |
+| `GET`  | `/api/jobs/{id}` | Get job details & results |
+| `POST` | `/api/jobs/{id}/rerun` | Re-run a completed job |
+| `GET`  | `/api/backend/health` | Check backend status |
 
-`command` mode is for a real local model runner that already exists on your machine. The backend reads a JSON config and executes command arrays with placeholders.
+## Backend Config
 
-Useful placeholders:
-- `{subject_image}`
-- `{subject_front}`
-- `{subject_left}`
-- `{subject_back}`
-- `{subject_right}`
-- `{garment_front}`
-- `{garment_back}`
-- `{output}`
-- `{prompt}`
-- `{negative_prompt}`
-- `{angle}`
-- `{yaw}`
-- `{seed}`
-- `{frame_index}`
-- `{category}`
-- `{layer}`
-
-Typical backend config:
+FASHN VTON backend configuration (`examples/local_backend.fashn_vton.json`):
 
 ```json
 {
-  "mode": "command",
-  "view_command": [
-    "python",
-    "my_real_model_runner.py",
-    "--subject",
-    "{subject_image}",
-    "--garment-front",
-    "{garment_front}",
-    "--garment-back",
-    "{garment_back}",
-    "--output",
-    "{output}",
-    "--prompt",
-    "{prompt}"
-  ],
-  "orbit_command": [
-    "python",
-    "my_real_model_runner.py",
-    "--subject",
-    "{subject_front}",
-    "--garment-front",
-    "{garment_front}",
-    "--garment-back",
-    "{garment_back}",
-    "--output",
-    "{output}",
-    "--prompt",
-    "{prompt}",
-    "--yaw",
-    "{yaw}"
-  ]
+  "mode": "fashn_vton",
+  "settings": {
+    "weights_dir": "./weights/fashn-vton-1.5",
+    "device": "cuda",
+    "num_timesteps": "30",
+    "guidance_scale": "2.0",
+    "garment_photo_type": "auto",
+    "segmentation_free": true,
+    "compile_model": true
+  }
 }
 ```
 
-When you use `command` or `local_http`, make sure `output_format` in the UI matches what the backend writes.
+Key parameters:
+- `num_timesteps`: Diffusion sampling steps (higher = better quality, slower)
+- `guidance_scale`: Classifier-free guidance strength (higher = more faithful to garment)
+- `segmentation_free`: Maskless operation (no separate segmentation needed)
+- `compile_model`: Use `torch.compile` for faster inference after warmup
 
-## Suggested Real Backend Path
-
-For a real MVP matching this PoC shape:
-- multi-view preprocessing: `SAM2`, `DensePose`, body parsing
-- canonical body/garment state: your own consistency layer
-- render/refine backend: a diffusion or try-on model per view
-- orbit/video: render deterministic frames first, then apply temporal refinement
-
-## What A Real Local AI Version Needs
-
-If you want actual local try-on instead of the current mock renderer, you will need more than this repo:
-
-- `Ubuntu` or `WSL2` is the safer path
-- NVIDIA GPU with enough VRAM
-- local model weights
-- `ffmpeg`
-- `torch` and CUDA-compatible runtime
-- a real adapter implementation behind `virtual_tryon_poc/adapters`
-
-Practical minimum for a believable local AI PoC:
-- RTX `4090` / `3090` class GPU or better
-- `24 GB` VRAM is the comfortable target
-- CUDA `12.x`
-- enough disk for checkpoints and cache
-
-This repository currently gives you the UI, job orchestration, staging, preview pages, and adapter seam. It does not yet give you the model itself.
-
-## Example Files
-
-- mock job config: [examples/job.json](/c:/Users/Emirhan/Desktop/VirtualTryOn/examples/job.json)
-- local http job config: [examples/job.local_http.json](/c:/Users/Emirhan/Desktop/VirtualTryOn/examples/job.local_http.json)
-- mock local backend config: [examples/local_backend.mock.json](/c:/Users/Emirhan/Desktop/VirtualTryOn/examples/local_backend.mock.json)
-- command backend template: [examples/local_backend.command.template.json](/c:/Users/Emirhan/Desktop/VirtualTryOn/examples/local_backend.command.template.json)
-- CatVTON lite backend config: [examples/local_backend.catvton_lite.json](/c:/Users/Emirhan/Desktop/VirtualTryOn/examples/local_backend.catvton_lite.json)
-- CatVTON lite job config: [examples/job.catvton_lite.json](/c:/Users/Emirhan/Desktop/VirtualTryOn/examples/job.catvton_lite.json)
-
-## Limitations
-
-- no actual garment transfer yet
-- no segmentation or pose extraction yet
-- no video export file because `ffmpeg` is not available in this environment
-- generated orbit output is an HTML animation over SVG frames
+Quick Try-On automatically uses enhanced quality settings (40 timesteps, 2.5 guidance, 3 samples with best-pick).
 
 ## Tests
 
 ```powershell
-python -m unittest discover -s tests
+python -m pytest tests/ -x -q
 ```
+
+## Limitations
+
+- Back-view rendering quality is inherently limited by pose detection for non-frontal views; the pipeline mitigates this with multi-sample best-pick selection
+- First inference after backend start includes model loading time (~60-90s)
+- Video/orbit export requires `ffmpeg` for MP4 output

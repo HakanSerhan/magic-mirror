@@ -11,11 +11,12 @@ from virtual_tryon_poc.domain import ConsistencyPlan, OrbitRenderRequest, Render
 
 
 class LocalHttpAdapter(TryOnAdapter):
-    def __init__(self, base_url: str, category: str, layer: str, timeout_seconds: float = 900.0) -> None:
+    def __init__(self, base_url: str, category: str, layer: str, timeout_seconds: float = 900.0, high_quality: bool = False) -> None:
         self.base_url = base_url.rstrip("/")
         self.category = category
         self.layer = layer
         self.timeout_seconds = timeout_seconds
+        self.high_quality = high_quality
 
     def render_views(
         self,
@@ -93,6 +94,7 @@ class LocalHttpAdapter(TryOnAdapter):
             "subject_id": plan.subject_id,
             "category": self.category,
             "layer": self.layer,
+            "high_quality": getattr(self, "high_quality", False),
             "plan": {
                 "job_id": plan.job_id,
                 "garment_id": plan.garment_id,

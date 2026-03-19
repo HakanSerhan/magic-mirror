@@ -1,0 +1,28 @@
+{
+  "job_name": "demo-tryon-fashn",
+  "output_root": "../runs",
+  "subject_views": {
+    "front": "../smoke_assets/subject_front.png",
+    "left": "../smoke_assets/subject_left.png",
+    "back": "../smoke_assets/subject_back.png",
+    "right": "../smoke_assets/subject_right.png"
+  },
+  "garment": {
+    "front_image": "../smoke_assets/garment_front.png",
+    "back_image": "../smoke_assets/garment_back.png",
+    "category": "tops",
+    "layer": "upper",
+    "style_notes": "",
+    "fit_notes": "",
+    "target_regions": ["upper"]
+  },
+  "adapter": {
+    "kind": "local_http",
+    "settings": {
+      "base_url": "http://127.0.0.1:8189",
+      "output_format": "png",
+      "frame_count": "4",
+      "timeout_seconds": "1800"
+    }
+  }
+}

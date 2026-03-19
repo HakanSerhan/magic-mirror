@@ -67,15 +67,34 @@ def validate_job_spec(job: JobSpec) -> None:
         raise FileNotFoundError(f"Garment back image not found: {job.garment.back_image}")
 
 
+def _update_digest_with_file(digest: Any, path: Path) -> None:
+    digest.update(path.name.encode("utf-8"))
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+
+
 def build_job_id(job: JobSpec) -> str:
     digest = hashlib.sha1()
     digest.update(job.job_name.encode("utf-8"))
     digest.update(job.garment.category.encode("utf-8"))
     digest.update(job.garment.layer.encode("utf-8"))
+    digest.update(job.garment.style_notes.encode("utf-8"))
+    digest.update(job.garment.fit_notes.encode("utf-8"))
+    for region in sorted(job.garment.target_regions):
+        digest.update(region.encode("utf-8"))
+    digest.update(job.adapter.kind.encode("utf-8"))
+    for key, value in sorted(job.adapter.settings.items()):
+        digest.update(key.encode("utf-8"))
+        digest.update(value.encode("utf-8"))
     for view in REQUIRED_VIEWS:
-        digest.update(str(job.subject_views[view]).encode("utf-8"))
-    digest.update(str(job.garment.front_image).encode("utf-8"))
-    digest.update(str(job.garment.back_image).encode("utf-8"))
+        digest.update(view.encode("utf-8"))
+        _update_digest_with_file(digest, job.subject_views[view])
+    _update_digest_with_file(digest, job.garment.front_image)
+    _update_digest_with_file(digest, job.garment.back_image)
     return digest.hexdigest()[:12]
 
 

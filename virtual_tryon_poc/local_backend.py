@@ -176,10 +176,12 @@ def build_worker(config: LocalBackendConfig) -> BackendWorker:
         return MockSvgWorker()
     if config.mode == "command":
         return CommandWorker(view_command=config.view_command, orbit_command=config.orbit_command, note=config.note)
-    if config.mode == "catvton_lite":
-        from virtual_tryon_poc.model_backends.catvton_lite import CatVTONLiteWorker
+    if config.mode == "fashn_vton":
+        from virtual_tryon_poc.model_backends.fashn_vton_worker import FASHNVTONWorker
 
-        return CatVTONLiteWorker(settings=config.settings or {}, note=config.note)
+        worker = FASHNVTONWorker(settings=config.settings or {}, note=config.note)
+        worker.warmup()
+        return worker
     raise ValueError(f"Unsupported local backend mode: {config.mode}")
 
 
