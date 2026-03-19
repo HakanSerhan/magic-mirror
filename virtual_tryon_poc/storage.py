@@ -53,9 +53,8 @@ def load_job_spec(job_path: Path) -> JobSpec:
 
 
 def validate_job_spec(job: JobSpec) -> None:
-    missing_views = [view for view in REQUIRED_VIEWS if view not in job.subject_views]
-    if missing_views:
-        raise ValueError(f"Missing required subject views: {', '.join(missing_views)}")
+    if not job.subject_views:
+        raise ValueError("At least one subject view is required")
 
     for view, path in job.subject_views.items():
         if not path.exists():
@@ -91,8 +90,9 @@ def build_job_id(job: JobSpec) -> str:
         digest.update(key.encode("utf-8"))
         digest.update(value.encode("utf-8"))
     for view in REQUIRED_VIEWS:
-        digest.update(view.encode("utf-8"))
-        _update_digest_with_file(digest, job.subject_views[view])
+        if view in job.subject_views:
+            digest.update(view.encode("utf-8"))
+            _update_digest_with_file(digest, job.subject_views[view])
     _update_digest_with_file(digest, job.garment.front_image)
     _update_digest_with_file(digest, job.garment.back_image)
     return digest.hexdigest()[:12]

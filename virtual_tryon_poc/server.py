@@ -187,11 +187,14 @@ def _run_outfit_async(
     outfit_name: str,
     upload_root: Path | None,
 ) -> None:
+    """Outfit Builder: chain garments using front-only for intermediate steps,
+    then render all 4 views + orbit for the final garment."""
     import time as _time
 
     wall_start = _time.monotonic()
     total_garments = len(garments)
-    current_subjects = dict(subject_views)
+    original_subjects = dict(subject_views)
+    current_front = subject_views["front"]
 
     try:
         for step_idx, g in enumerate(garments):
@@ -200,10 +203,19 @@ def _run_outfit_async(
             category = g["category"]
             layer = _auto_layer(category)
 
+            if is_last:
+                # Final garment: use original side/back views + chained front
+                final_subjects = dict(original_subjects)
+                final_subjects["front"] = current_front
+                step_views = final_subjects
+            else:
+                # Intermediate: front-only (like Quick Try-On)
+                step_views = {"front": current_front}
+
             job = JobSpec(
                 job_name=step_name,
                 output_root=output_root,
-                subject_views=current_subjects,
+                subject_views=step_views,
                 garment=GarmentInput(
                     front_image=g["front"],
                     back_image=g["back"],
@@ -230,18 +242,16 @@ def _run_outfit_async(
 
             result = run_job(job, progress_callback=_progress, skip_orbit=not is_last)
 
-            if not is_last:
-                new_subjects: Dict[str, Path] = {}
-                views_dir = result.run_root / "views"
-                for angle in ("front", "left", "back", "right"):
-                    for ext in (".png", ".jpg", ".jpeg", ".webp"):
-                        candidate = views_dir / f"{angle}{ext}"
-                        if candidate.exists():
-                            new_subjects[angle] = candidate
-                            break
-                    if angle not in new_subjects:
-                        new_subjects[angle] = current_subjects[angle]
-                current_subjects = new_subjects
+            # Chain: pick front output for next garment
+            front_output = None
+            views_dir = result.run_root / "views"
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                candidate = views_dir / f"front{ext}"
+                if candidate.exists():
+                    front_output = candidate
+                    break
+            if front_output:
+                current_front = front_output
 
         wall_elapsed = round(_time.monotonic() - wall_start, 1)
         with _running_lock:
@@ -300,9 +310,6 @@ def _run_quick_outfit_async(
                 output_root=output_root,
                 subject_views={
                     "front": current_person,
-                    "left": current_person,
-                    "back": current_person,
-                    "right": current_person,
                 },
                 garment=GarmentInput(
                     front_image=g["front"],
@@ -328,7 +335,7 @@ def _run_quick_outfit_async(
                         entry["current_step"] = f"[{_step + 1}/{total_garments}] {g['name']}: {step}"
                         entry["elapsed_seconds"] = round(_time.monotonic() - wall_start, 1)
 
-            result = run_job(job, progress_callback=_progress, skip_orbit=True, only_views=["front"])
+            result = run_job(job, progress_callback=_progress, skip_orbit=True)
 
             front_output = None
             views_dir = result.run_root / "views"
@@ -657,7 +664,7 @@ class TryOnHTTPRequestHandler(BaseHTTPRequestHandler):
                     raise ValueError(f"Missing garment {i} back image")
 
                 g_name = form.getfirst(f"garment_{i}_name", f"garment-{i}")
-                g_category = form.getfirst(f"garment_{i}_category", "tops")
+                g_category = form.getfirst(f"garment_{i}_category", "auto")
 
                 for key in (g_front_key, g_back_key):
                     field = form[key]
@@ -668,11 +675,16 @@ class TryOnHTTPRequestHandler(BaseHTTPRequestHandler):
 
                 front_suffix = Path(form[g_front_key].filename or "").suffix or ".bin"
                 back_suffix = Path(form[g_back_key].filename or "").suffix or ".bin"
+                front_path = upload_root / f"{g_front_key}{front_suffix.lower()}"
+
+                if g_category == "auto":
+                    g_category = _detect_garment_category(front_path)
+                    _log.info("Auto-detected category for %s: %s", g_name, g_category)
 
                 garments.append({
                     "name": g_name,
                     "category": g_category,
-                    "front": upload_root / f"{g_front_key}{front_suffix.lower()}",
+                    "front": front_path,
                     "back": upload_root / f"{g_back_key}{back_suffix.lower()}",
                 })
 
@@ -686,6 +698,7 @@ class TryOnHTTPRequestHandler(BaseHTTPRequestHandler):
                 "timeout_seconds": form.getfirst("backend_timeout_seconds", "1800"),
                 "frame_count": frame_count,
                 "output_format": form.getfirst("output_format", "png"),
+                "high_quality": "true",
             })
 
             import hashlib

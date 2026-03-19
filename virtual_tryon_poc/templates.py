@@ -771,7 +771,11 @@ async function renderRunningJobs() {
 
     const sorted = jobs.slice().sort(function(a,b) {
       var order = {running: 0, error: 1, done: 2};
-      return (order[a.status]||0) - (order[b.status]||0);
+      var statusDiff = (order[a.status]||0) - (order[b.status]||0);
+      if (statusDiff !== 0) return statusDiff;
+      var ta = a.started_at || '';
+      var tb = b.started_at || '';
+      return ta > tb ? -1 : ta < tb ? 1 : 0;
     });
 
     var html = '';
@@ -864,7 +868,7 @@ async function renderJobDetail(jobId) {
     var isSingleView = views.length === 1;
     var viewCards = '';
     if (isSingleView) {
-      viewCards = '<div style="max-width:500px"><div class="detail-card"><h3>Result</h3><img src="' + views[0].url + '" alt="result" loading="lazy"></div></div>';
+      viewCards = '<div style="max-width:600px"><div class="detail-card"><h3>Result</h3><img src="' + views[0].url + '" alt="result" loading="lazy" style="width:100%;border-radius:12px"></div></div>';
     } else {
       viewCards = '<div class="detail-grid">' + views.map(function(v) {
         return '<div class="detail-card"><h3>' + v.angle + '</h3><img src="' + v.url + '" alt="' + v.angle + '" loading="lazy"></div>';
@@ -1284,6 +1288,7 @@ function addOutfitGarment() {
       '<div class="form-group">' +
         '<label>Category</label>' +
         '<select name="garment_' + i + '_category">' +
+          '<option value="auto" selected>Auto-detect</option>' +
           '<option value="tops">Tops</option>' +
           '<option value="bottoms">Bottoms</option>' +
           '<option value="one-pieces">One-pieces</option>' +
