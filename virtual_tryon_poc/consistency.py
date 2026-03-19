@@ -86,7 +86,8 @@ def build_consistency_plan(job: JobSpec, staged: StagedInputs) -> ConsistencyPla
     garment_back_hash = _sha1_for_file(staged.garment_back)
     subject_hash = hashlib.sha1()
     for view in REQUIRED_VIEWS:
-        subject_hash.update(_sha1_for_file(staged.subject_views[view]).encode("utf-8"))
+        if view in staged.subject_views:
+            subject_hash.update(_sha1_for_file(staged.subject_views[view]).encode("utf-8"))
 
     garment_basis = "|".join(
         [
@@ -155,6 +156,8 @@ def build_view_requests(
 ) -> List[ViewRenderRequest]:
     requests: List[ViewRenderRequest] = []
     for index, angle in enumerate(REQUIRED_VIEWS):
+        if angle not in staged.subject_views:
+            continue
         requests.append(
             ViewRenderRequest(
                 angle=angle,
