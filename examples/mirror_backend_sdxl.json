@@ -1,0 +1,34 @@
+{
+  "host": "127.0.0.1",
+  "port": 8190,
+  "models": {
+    "base_model": "stabilityai/sdxl-turbo",
+    "controlnet": "",
+    "ip_adapter_repo": "h94/IP-Adapter",
+    "ip_adapter_subfolder": "sdxl_models",
+    "ip_adapter_weight": "ip-adapter_sdxl.safetensors",
+    "lcm_lora_repo": ""
+  },
+  "inference": {
+    "width": 512,
+    "height": 512,
+    "num_inference_steps": 4,
+    "guidance_scale": 0.0,
+    "controlnet_conditioning_scale": 0.7,
+    "ip_adapter_scale": 0.85,
+    "strength": 0.85,
+    "mask_dilate_px": 10,
+    "mask_feather_px": 6
+  },
+  "runtime": {
+    "device": "cuda",
+    "dtype": "float16",
+    "enable_xformers": true,
+    "compile_unet": false,
+    "cache_dir": "./weights/mirror_sdxl",
+    "target_fps": 5,
+    "drop_frames_when_busy": true,
+    "max_pending_frames": 1
+  },
+  "note": "RTX 5070 (12GB) tuned: SDXL Turbo + ControlNet-XL-OpenPose + IP-Adapter Plus SDXL, 4 steps @ 768x768, CFG-free"
+}

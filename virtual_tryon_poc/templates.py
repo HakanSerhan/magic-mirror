@@ -549,6 +549,11 @@ def render_app_shell(default_backend_url: str = "http://127.0.0.1:8189") -> str:
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.38 3.46L16 2 12 5.5 8 2 3.62 3.46a1 1 0 00-.62.94V20a2 2 0 002 2h14a2 2 0 002-2V4.4a1 1 0 00-.62-.94z"/></svg>
       Outfit Builder
     </button>
+    <a class="nav-btn" href="/mirror" style="text-decoration:none">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="3"/><circle cx="12" cy="12" r="3"/><path d="M12 3v2M12 19v2"/></svg>
+      Mirror Mode
+      <span class="nav-badge" style="background:#7c5cff;display:inline-block">live</span>
+    </a>
     <button class="nav-btn" data-page="running" onclick="navigate('running')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
       <span>Running Jobs</span>

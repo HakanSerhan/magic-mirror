@@ -17,6 +17,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from virtual_tryon_poc.domain import AdapterConfig, GarmentInput, JobSpec
+from virtual_tryon_poc.mirror.library import (
+    BakeProgress,
+    bake_garment,
+    garment_id_for,
+    is_baked,
+    library_payload_by_id,
+)
+from virtual_tryon_poc.mirror.reference import reference_to_dict, render_reference
+from virtual_tryon_poc.mirror.templates import render_mirror_page
 from virtual_tryon_poc.pipeline import run_job
 from virtual_tryon_poc.storage import build_job_id
 from virtual_tryon_poc.templates import render_app_shell, render_upload_form
@@ -26,6 +35,11 @@ _log = logging.getLogger(__name__)
 _running_jobs: Dict[str, Dict[str, Any]] = {}
 _running_lock = threading.Lock()
 _executor = ThreadPoolExecutor(max_workers=1)
+
+# Mirror library bake jobs (separate from regular render jobs).
+_bake_jobs: Dict[str, Dict[str, Any]] = {}
+_bake_lock = threading.Lock()
+_bake_executor = ThreadPoolExecutor(max_workers=1)
 
 _RERUN_RE = re.compile(r"^/api/jobs/([a-f0-9]+)/rerun$")
 
@@ -406,6 +420,69 @@ class TryOnHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json(_proxy_backend_health(self.server.default_backend_url))
             return
 
+        if self.path == "/mirror":
+            self._send_html(
+                render_mirror_page(
+                    mirror_ws_url=self.server.mirror_ws_url,
+                    mirror_health_url="/api/mirror/health",
+                )
+            )
+            return
+
+        if self.path == "/api/mirror/health":
+            self._send_json(_proxy_mirror_health(self.server.mirror_backend_url))
+            return
+
+        if self.path == "/api/mirror/garments":
+            self._send_json(_list_mirror_garments(
+                self.server.mirror_garment_root,
+                self.server.mirror_library_root,
+            ))
+            return
+
+        if self.path.startswith("/uploads/mirror/"):
+            relative = self.path.removeprefix("/uploads/mirror/").split("?", 1)[0]
+            target = (self.server.mirror_garment_root / relative).resolve()
+            if not str(target).startswith(str(self.server.mirror_garment_root.resolve())):
+                self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
+                return
+            if not target.exists() or not target.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+                return
+            self._send_file(target)
+            return
+
+        if self.path.startswith("/api/mirror/library/"):
+            gid = self.path.removeprefix("/api/mirror/library/").split("?", 1)[0]
+            payload = library_payload_by_id(self.server.mirror_library_root, gid)
+            if payload is None:
+                self._send_json({"baked": False}, status=HTTPStatus.NOT_FOUND)
+                return
+            self._send_json({"baked": True, **payload})
+            return
+
+        if self.path.startswith("/api/mirror/bake/"):
+            bake_id = self.path.removeprefix("/api/mirror/bake/").split("?", 1)[0]
+            with _bake_lock:
+                job = _bake_jobs.get(bake_id)
+            if job is None:
+                self._send_json({"error": "bake not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            self._send_json(job)
+            return
+
+        if self.path.startswith("/uploads/mirror_textures/"):
+            relative = self.path.removeprefix("/uploads/mirror_textures/").split("?", 1)[0]
+            target = (self.server.mirror_texture_root / relative).resolve()
+            if not str(target).startswith(str(self.server.mirror_texture_root.resolve())):
+                self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
+                return
+            if not target.exists() or not target.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+                return
+            self._send_file(target)
+            return
+
         if self.path == "/debug":
             self._send_html(_DEBUG_PAGE)
             return
@@ -440,6 +517,18 @@ class TryOnHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if self.path == "/quick-outfit":
             self._handle_quick_outfit()
+            return
+
+        if self.path == "/api/mirror/garments":
+            self._handle_mirror_garment_upload()
+            return
+
+        if self.path == "/api/mirror/reference-render":
+            self._handle_mirror_reference_render()
+            return
+
+        if self.path == "/api/mirror/bake":
+            self._handle_mirror_bake()
             return
 
         if self.path != "/jobs":
@@ -827,6 +916,162 @@ class TryOnHTTPRequestHandler(BaseHTTPRequestHandler):
         _executor.submit(_run_job_async, job, new_job_id, None)
         self._send_json({"ok": True, "job_id": new_job_id})
 
+    def _handle_mirror_bake(self) -> None:
+        form = self._parse_form()
+        garment_path = form.getfirst("garment_path", "")
+        high_quality = form.getfirst("high_quality", "0") in ("1", "true", "yes", "on")
+        if not garment_path:
+            self._send_json({"error": "missing 'garment_path'"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        gp = Path(garment_path).resolve()
+        if not str(gp).startswith(str(self.server.mirror_garment_root.resolve())):
+            self._send_json({"error": "garment_path outside upload root"}, status=HTTPStatus.FORBIDDEN)
+            return
+        if not gp.exists():
+            self._send_json({"error": "garment file not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+
+        bake_id = build_job_id()
+        gid = garment_id_for(gp)
+        with _bake_lock:
+            _bake_jobs[bake_id] = {
+                "id": bake_id,
+                "garment_id": gid,
+                "garment_path": str(gp),
+                "status": "pending",
+                "angle": "",
+                "completed": 0,
+                "total": 4,
+                "high_quality": high_quality,
+                "error": "",
+            }
+
+        library_root = self.server.mirror_library_root
+        template_dir = self.server.mirror_template_dir
+        fashn_url = self.server.default_backend_url
+
+        def _progress(p: BakeProgress) -> None:
+            with _bake_lock:
+                _bake_jobs[bake_id].update(
+                    status=p.status,
+                    angle=p.angle,
+                    completed=p.completed,
+                    total=p.total,
+                    error=p.error,
+                )
+
+        def _run() -> None:
+            try:
+                with _bake_lock:
+                    _bake_jobs[bake_id]["status"] = "running"
+                bake_garment(
+                    garment_path=gp,
+                    template_dir=template_dir,
+                    fashn_backend_url=fashn_url,
+                    library_root=library_root,
+                    high_quality=high_quality,
+                    progress_cb=_progress,
+                )
+                with _bake_lock:
+                    _bake_jobs[bake_id]["status"] = "done"
+                    _bake_jobs[bake_id]["completed"] = 4
+            except Exception as exc:  # noqa: BLE001
+                _log.exception("bake failed: %s", exc)
+                with _bake_lock:
+                    _bake_jobs[bake_id]["status"] = "error"
+                    _bake_jobs[bake_id]["error"] = str(exc)
+
+        _bake_executor.submit(_run)
+        self._send_json({"ok": True, "bake_id": bake_id, "garment_id": gid})
+
+    def _handle_mirror_reference_render(self) -> None:
+        form = self._parse_form()
+        snapshot_field = form["snapshot"] if "snapshot" in form else None
+        garment_path = form.getfirst("garment_path", "")
+        category = form.getfirst("category", "tops") or "tops"
+        layer = form.getfirst("layer", "upper") or "upper"
+        high_quality = form.getfirst("high_quality", "0") in ("1", "true", "yes", "on")
+
+        if snapshot_field is None or not getattr(snapshot_field, "filename", None):
+            self._send_json({"error": "missing 'snapshot'"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if not garment_path:
+            self._send_json({"error": "missing 'garment_path'"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        # Sandbox: garment_path MUST live under upload root.
+        gp = Path(garment_path).resolve()
+        if not str(gp).startswith(str(self.server.mirror_garment_root.resolve())):
+            self._send_json({"error": "garment_path outside upload root"}, status=HTTPStatus.FORBIDDEN)
+            return
+        if not gp.exists():
+            self._send_json({"error": "garment file not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+
+        snap_bytes = snapshot_field.file.read()
+        if not snap_bytes:
+            self._send_json({"error": "empty snapshot"}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        texture_root = self.server.mirror_texture_root
+        try:
+            res = render_reference(
+                snapshot_jpeg=snap_bytes,
+                garment_path=gp,
+                fashn_backend_url=self.server.default_backend_url,
+                output_dir=texture_root,
+                category=category,
+                layer=layer,
+                high_quality=high_quality,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.exception("reference render failed: %s", exc)
+            self._send_json(
+                {"error": f"reference render failed: {exc}"},
+                status=HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+
+        texture_url = f"/uploads/mirror_textures/{res.texture_path.name}"
+        self._send_json(reference_to_dict(res, texture_url))
+
+    def _handle_mirror_garment_upload(self) -> None:
+        form = self._parse_form()
+        field = form["garment"] if "garment" in form else None
+        field_back = form["garment_back"] if "garment_back" in form else None
+        if field is None or not getattr(field, "filename", None):
+            self._send_json({"error": "missing 'garment' file"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        root: Path = self.server.mirror_garment_root
+        root.mkdir(parents=True, exist_ok=True)
+        suffix = Path(field.filename).suffix.lower() or ".png"
+        if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+            self._send_json({"error": "unsupported image type"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+        safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(field.filename).stem)[:40] or "garment"
+        dest = root / f"{ts}_{safe_stem}{suffix}"
+        with dest.open("wb") as out:
+            shutil.copyfileobj(field.file, out)
+
+        back_url: str | None = None
+        if field_back is not None and getattr(field_back, "filename", None):
+            back_suffix = Path(field_back.filename).suffix.lower() or ".png"
+            if back_suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+                # Sibling file: <stem>.back.<ext>
+                back_dest = root / f"{ts}_{safe_stem}.back{back_suffix}"
+                with back_dest.open("wb") as out:
+                    shutil.copyfileobj(field_back.file, out)
+                back_url = f"/uploads/mirror/{back_dest.name}"
+
+        self._send_json({
+            "ok": True,
+            "path": str(dest),
+            "url": f"/uploads/mirror/{dest.name}",
+            "has_back": back_url is not None,
+            "back_url": back_url,
+        })
+
     def _parse_form(self) -> cgi.FieldStorage:
         content_type = self.headers.get("Content-Type", "")
         environ = {
@@ -912,13 +1157,36 @@ class TryOnServer(ThreadingHTTPServer):
         output_root: Path,
         upload_root: Path,
         default_backend_url: str,
+        mirror_backend_url: str = "http://127.0.0.1:8190",
+        mirror_ws_url: str = "ws://127.0.0.1:8190/ws",
+        mirror_garment_root: Path | None = None,
+        mirror_texture_root: Path | None = None,
+        mirror_library_root: Path | None = None,
+        mirror_template_dir: Path | None = None,
     ) -> None:
         super().__init__(server_address, TryOnHTTPRequestHandler)
         self.output_root = output_root.resolve()
         self.upload_root = upload_root.resolve()
         self.default_backend_url = default_backend_url
+        self.mirror_backend_url = mirror_backend_url
+        self.mirror_ws_url = mirror_ws_url
+        self.mirror_garment_root = (
+            mirror_garment_root or (self.upload_root / "mirror_garments")
+        ).resolve()
+        self.mirror_texture_root = (
+            mirror_texture_root or (self.upload_root / "mirror_textures")
+        ).resolve()
+        self.mirror_library_root = (
+            mirror_library_root or (self.mirror_texture_root / "library")
+        ).resolve()
+        self.mirror_template_dir = (
+            mirror_template_dir or (Path(__file__).resolve().parents[1] / "smoke_assets")
+        ).resolve()
         self.output_root.mkdir(parents=True, exist_ok=True)
         self.upload_root.mkdir(parents=True, exist_ok=True)
+        self.mirror_garment_root.mkdir(parents=True, exist_ok=True)
+        self.mirror_texture_root.mkdir(parents=True, exist_ok=True)
+        self.mirror_library_root.mkdir(parents=True, exist_ok=True)
 
 
 def create_server(
@@ -927,12 +1195,22 @@ def create_server(
     output_root: Path,
     upload_root: Path,
     default_backend_url: str = "http://127.0.0.1:8189",
+    mirror_backend_url: str = "http://127.0.0.1:8190",
+    mirror_ws_url: str = "ws://127.0.0.1:8190/ws",
+    mirror_garment_root: Path | None = None,
+    mirror_library_root: Path | None = None,
+    mirror_template_dir: Path | None = None,
 ) -> TryOnServer:
     return TryOnServer(
         (host, port),
         output_root=output_root,
         upload_root=upload_root,
         default_backend_url=default_backend_url,
+        mirror_backend_url=mirror_backend_url,
+        mirror_ws_url=mirror_ws_url,
+        mirror_garment_root=mirror_garment_root,
+        mirror_library_root=mirror_library_root,
+        mirror_template_dir=mirror_template_dir,
     )
 
 
@@ -1086,3 +1364,45 @@ def _proxy_backend_health(backend_url: str) -> Dict[str, Any]:
         return data
     except Exception as err:  # noqa: BLE001
         return {"reachable": False, "error": str(err)}
+
+
+def _proxy_mirror_health(backend_url: str) -> Dict[str, Any]:
+    try:
+        req = urllib.request.Request(f"{backend_url.rstrip('/')}/health", method="GET")
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        data["reachable"] = True
+        return data
+    except Exception as err:  # noqa: BLE001
+        return {"reachable": False, "warm": False, "error": str(err)}
+
+
+def _list_mirror_garments(root: Path, library_root: Path) -> List[Dict[str, Any]]:
+    if not root.exists():
+        return []
+    items: List[Dict[str, Any]] = []
+    for path in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+            continue
+        # Skip back-only sibling files in the main listing.
+        if path.stem.lower().endswith(".back"):
+            continue
+        # Find optional back companion: <stem>.back.<ext>
+        back_path: Path | None = None
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            cand = root / f"{path.stem}.back{ext}"
+            if cand.exists():
+                back_path = cand
+                break
+        items.append({
+            "name": path.name,
+            "path": str(path.resolve()),
+            "url": f"/uploads/mirror/{path.name}",
+            "id": garment_id_for(path),
+            "is_baked": is_baked(library_root, path),
+            "has_back": back_path is not None,
+            "back_url": f"/uploads/mirror/{back_path.name}" if back_path else None,
+        })
+    return items
