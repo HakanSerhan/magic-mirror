@@ -4,5 +4,12 @@ __pycache__/
 runs/
 uploads/
 .venv/
+.venv-*/
 weights/
 *.egg-info/
+
+# Cloned upstream checkouts (fashn-vton-1.5 is installed from here as -e).
+third_party/
+
+# Claude Code scratch worktrees.
+.claude/worktrees/

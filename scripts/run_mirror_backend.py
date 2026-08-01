@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 # Ensure repo root is on sys.path when running as a script.
@@ -41,14 +42,9 @@ def main() -> None:
 
     cfg = load_config(args.config)
     if args.host or args.port:
-        cfg = type(cfg)(
-            host=args.host or cfg.host,
-            port=args.port or cfg.port,
-            models=cfg.models,
-            inference=cfg.inference,
-            runtime=cfg.runtime,
-            note=cfg.note,
-        )
+        # replace() keeps every other field -- notably pipeline_kind, which an
+        # explicit constructor call would silently reset to the sd15 default.
+        cfg = replace(cfg, host=args.host or cfg.host, port=args.port or cfg.port)
 
     print(f"mirror backend serving on http://{cfg.host}:{cfg.port}")
     print(f"  health: GET  http://{cfg.host}:{cfg.port}/health")

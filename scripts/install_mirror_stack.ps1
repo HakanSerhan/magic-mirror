@@ -11,13 +11,14 @@ if (-not (Test-Path ".venv\Scripts\activate.ps1")) {
 }
 . .venv\Scripts\activate.ps1
 
+# NB: controlnet-aux is deliberately NOT installed -- pose_extractor.py
+# renders the OpenPose skeleton itself, see the note at the top of that file.
 Write-Host "[1/4] Installing Python packages for Mirror Mode..."
 pip install `
     "diffusers>=0.27" `
     "transformers>=4.40" `
     "accelerate>=0.30" `
     "peft>=0.10" `
-    "controlnet-aux>=0.0.7" `
     "mediapipe>=0.10.14" `
     "opencv-python>=4.9" `
     "fastapi>=0.110" `
@@ -57,7 +58,7 @@ PY
 
 Write-Host ""
 Write-Host "[3/4] Verifying imports..."
-python -c "import diffusers, transformers, controlnet_aux, mediapipe, fastapi, uvicorn, cv2; print('all imports OK')"
+python -c "import diffusers, transformers, mediapipe, fastapi, uvicorn, cv2; print('all imports OK')"
 
 Write-Host ""
 Write-Host "[4/4] Installation complete. Launch the mirror backend with:"

@@ -1,0 +1,38 @@
+# Magic Mirror — Python dependencies
+#
+# NOTE: torch/torchvision are NOT listed here on purpose. They must be
+# installed from the CUDA wheel index first, otherwise pip pulls the
+# CPU-only build from PyPI:
+#
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+#
+# The FASHN VTON model package is also not listed: it is installed as an
+# editable checkout by scripts/install_fashn_vton.ps1:
+#
+#   git clone https://github.com/fashn-AI/fashn-vton-1.5.git third_party/fashn-vton-1.5
+#   pip install -e third_party/fashn-vton-1.5
+#
+# Running scripts/install_fashn_vton.ps1 does all of the above for you.
+
+# --- Core (batch try-on: UI server + FASHN VTON backend) ---
+pillow>=10.3
+# mediapipe 0.10.x is not NumPy 2 compatible yet.
+numpy>=1.26,<2
+# DWPose (body detection + pose estimation) runs on ONNX Runtime.
+onnxruntime-gpu>=1.17
+
+# --- Mirror Mode (live webcam diffusion backend on :8190) ---
+fastapi>=0.110
+uvicorn[standard]>=0.27
+websockets>=12.0
+opencv-python>=4.9
+mediapipe>=0.10.14
+diffusers>=0.27
+transformers>=4.40
+accelerate>=0.30
+peft>=0.10
+safetensors>=0.4
+huggingface-hub>=0.24
+
+# --- Tests ---
+pytest>=8.0
