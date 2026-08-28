@@ -6,12 +6,15 @@ video of them rotating 360° so the outfit can be seen from every side.
 Step 1 (dressing) is solved and already in the product: `FASHNVTONWorker` renders
 the garment onto the person photo with pattern, print and layered sleeves intact.
 
-Step 2 (rotating that still into a video) is what this document covers. Three
+Step 2 (rotating that still into a video) is what this document covers. Four
 model families were measured on an RTX 5070 (12 GB VRAM, 31 GB system RAM).
 
 ---
 
 ## Summary
+
+**Solved.** `Wan 2.2 I2V-A14B` run through ComfyUI produces a full 360° rotation
+with the chest print legible and identity held across the turn, entirely locally.
 
 | Approach | Motion control | Garment detail | Identity |
 |---|---|---|---|
@@ -19,10 +22,21 @@ model families were measured on an RTX 5070 (12 GB VRAM, 31 GB system RAM).
 | Wan 2.2 TI2V-5B, 480p (prompt-driven) | unreliable | blurry | drifts |
 | Wan 2.2 TI2V-5B, 720p (prompt-driven) | **none — clip is static** | good, print legible | good |
 | Wan VACE 1.3B, 480p (pose-driven) | **exact** | blurry | lost |
+| **Wan 2.2 I2V-A14B, 720p (prompt-driven)** | **follows the prompt** | **print + sleeve text legible** | **holds** |
 
-No single configuration tested gives all three. The two halves that work are
-Wan at 720p (quality) and VACE (control) — they are the same model family, so the
-combination is **VACE at 14B and 720p**, which is the recommended next step.
+The decisive variable turned out to be model capacity, not the control method.
+At 5B the instruction "rotate 360 degrees" is followed at 480p and ignored at
+720p; at 14B it is followed at 720p. Pose control via VACE remains the reliable
+fallback — it reproduced a filmed rotation exactly — but it is not needed once
+the model is large enough to obey the prompt.
+
+Pipeline as it stands:
+
+```
+person photo + garment  ->  FASHN VTON       ->  dressed still     (production code)
+dressed still           ->  background clean ->  studio still      (scripts/)
+studio still + prompt   ->  ComfyUI + 14B    ->  rotating clip     (scripts/comfy_turntable.py)
+```
 
 See [fvhuman-spike.md](fvhuman-spike.md) for the FVHuman investigation.
 
@@ -102,22 +116,19 @@ it is a capacity and resolution limit, not a flaw in the approach.
 |---|---|---|---|---|
 | 81 | 480×832 | 30 | 19.1 min | 9.8 GB |
 
-### Scaling up: VACE works with larger checkpoints
+### Scaling up: superseded, but still the fallback
 
-The pipeline is checkpoint-agnostic — `Wan-AI/Wan2.1-VACE-14B-diffusers` is a
-drop-in replacement for the 1.3B used here, and the 14B is where quality and
-control finally meet: the control mechanism is already proven, and the 720p runs
-showed that enough model capacity restores print legibility and identity.
+The plan at this point was VACE at 14B, on the assumption that prompt-driven
+motion was a dead end and control had to come from a driving video. That turned
+out to be wrong: a large enough model *does* obey the prompt (see the I2V-A14B
+section below), so VACE was never scaled up.
 
-The obstacle is host memory, not VRAM. VACE 14B in bf16 is ~28 GB of weights,
-which does not fit 31 GB of system RAM alongside everything else — the same
-`OSError 1455` wall. Options:
-
-- **GGUF quantisation** (Q4 ≈ 9 GB, Q5 ≈ 11 GB) fits comfortably. diffusers does
-  not load GGUF for this transformer, so this route currently means ComfyUI.
-- **8-bit via `bitsandbytes`/`torchao`** would keep the existing scripts, but has
-  not been verified against the Wan transformer.
-- **More system RAM** removes the constraint entirely and allows plain bf16.
+It remains the fallback worth reaching for when a rotation must match an exact
+filmed trajectory rather than merely be a rotation, since the control mechanism
+is proven and `runs/wan/pose_control.mp4` already exists. `scripts/wan_vace_turntable.py`
+is checkpoint-agnostic and takes `--gguf` for the 14B weights; the memory
+constraints and the diffusers/GGUF walls described below apply to it equally,
+so it would also need to run through ComfyUI rather than diffusers.
 
 ### Reproducing the control video
 
@@ -138,3 +149,75 @@ A turntable clip used as motion reference should have constant angular speed, a
 complete 360°, and a last frame matching the first so it loops. The clip tested
 here covered ~315°, was not loopable, and held still for its final ~25 frames,
 all of which had to be worked around when sampling.
+
+
+---
+
+## Wan 2.2 I2V-A14B — the configuration that works
+
+A14B is a mixture of experts: a HighNoise transformer denoises the early steps
+and a LowNoise one the rest. Its bf16 weights are ~28 GB per pair, so on this
+machine it only exists as a GGUF quantisation (Q4_K_M, 9.7 GB per expert).
+
+### diffusers cannot run it, and the reason is worth recording
+
+Two independent walls, both hit before switching tools:
+
+- `enable_sequential_cpu_offload()` — accelerate moves parameters through the
+  meta device and reconstructs them, but does not carry `GGUFParameter.quant_type`
+  across. The rebuild lands in `GGML_QUANT_SIZES[None]` and raises `KeyError: None`.
+- `enable_model_cpu_offload()` — loads fine, but keeps ~9 GB of quantised weights
+  resident, leaving the card at ~95%. One denoising step spent 9 minutes in
+  `dequantize_blocks_Q4_K` before the kernel died with a generic CUDA error.
+
+Neither is a configuration mistake. diffusers can *load* GGUF for this model but
+has no memory manager that pairs quantised weights with offload.
+
+### ComfyUI closes exactly that gap
+
+`ComfyUI-GGUF` plus ComfyUI's DynamicVRAM manager splits the model instead of
+choosing all-or-nothing:
+
+```
+loaded partially; 7782 MB usable, 7740 MB loaded, 1596 MB offloaded
+```
+
+Setup notes that cost time to work out:
+
+- The GGUF files are already in ComfyUI's format — `extra_model_paths.yaml` points
+  at `weights/wan/Wan2.2-I2V-A14B/gguf`, so the 19 GB is not duplicated.
+- The VAE and text encoder are **not** reusable from the diffusers checkout;
+  ComfyUI needs single-file versions. `wan_2.1_vae.safetensors` (I2V-A14B uses the
+  2.1 VAE, not the 2.2 one) and `umt5_xxl_fp8_e4m3fn_scaled.safetensors` come from
+  `Comfy-Org/Wan_2.2_ComfyUI_Repackaged`. The fp8 encoder is also 4 GB lighter
+  than the fp32 one in the diffusers repo.
+- The two experts are wired as two `KSamplerAdvanced` stages: the first runs
+  steps 0..N/2 with `return_with_leftover_noise=enable`, the second finishes from
+  that latent with `add_noise=disable`.
+- ComfyUI runs headless. `scripts/comfy_turntable.py` builds the workflow, POSTs
+  it to `/prompt` and reads `/history` — no clicking, and the same path is
+  available to the app later.
+
+### Measurements
+
+| Frames | Resolution | Steps | Time |
+|---|---|---|---|
+| 33 | 480×832 | 20 | **7 min** |
+| 81 | 720×1280 | 30 | **106 min** |
+
+480p is already usable: the chest print reads. 720p sharpens it and makes the
+sleeve text legible too, but costs 15×. Per-step time goes from 18 s to 207 s,
+far more than the 2.25× pixel increase — the card is at its limit and ComfyUI is
+swapping constantly.
+
+For production the obvious lever is a step-distilled checkpoint
+(`LightX2V_StepCfgDistill`, 4-8 steps instead of 30), which should bring 720p
+into roughly 20-25 minutes. Not yet tested.
+
+### Source-image preparation matters
+
+The try-on render keeps the background of the original photo. Every rotation
+prompt asks for an empty white studio, so leaving a busy background in the input
+makes the image fight the prompt. Removing it first (rembg, then compositing onto
+flat studio grey with padding) measurably improved results and is why
+`runs/tryon/dressed_studio.png` rather than the raw try-on output is the input.
