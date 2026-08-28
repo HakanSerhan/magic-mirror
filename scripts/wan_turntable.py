@@ -30,12 +30,19 @@ from pathlib import Path
 import torch
 from PIL import Image
 
-_HUB_ID = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
-_LOCAL = Path(__file__).resolve().parents[1] / "weights" / "wan" / "Wan2.2-TI2V-5B"
+_WEIGHTS = Path(__file__).resolve().parents[1] / "weights" / "wan"
 
-# scripts/_download_wan_stack.py puts the snapshot under weights/, outside the HF
-# cache, so prefer that copy and only fall back to the hub if it is absent.
-MODEL_ID = str(_LOCAL) if (_LOCAL / "model_index.json").exists() else _HUB_ID
+# scripts/_download_wan_stack.py puts snapshots under weights/, outside the HF
+# cache, so prefer a local copy and only fall back to the hub if it is absent.
+_CHECKOUTS = {
+    "5b": (_WEIGHTS / "Wan2.2-TI2V-5B", "Wan-AI/Wan2.2-TI2V-5B-Diffusers"),
+    "14b": (_WEIGHTS / "Wan2.2-I2V-A14B", "Wan-AI/Wan2.2-I2V-A14B-Diffusers"),
+}
+
+
+def resolve_model(name: str) -> str:
+    local, hub = _CHECKOUTS[name]
+    return str(local) if (local / "model_index.json").exists() else hub
 
 DEFAULT_PROMPT = (
     "Full-body medium shot of a man wearing the garment shown in the image. "
@@ -67,7 +74,7 @@ def letterbox(img: Image.Image, width: int, height: int) -> Image.Image:
     return canvas
 
 
-def encode_prompts(prompt: str, negative: str, cache: Path) -> None:
+def encode_prompts(prompt: str, negative: str, cache: Path, model_id: str) -> None:
     """Phase 1, run in its own process: text encoder in, embeddings out.
 
     Mirrors WanImageToVideoPipeline._get_t5_prompt_embeds so the cached tensors
@@ -77,9 +84,9 @@ def encode_prompts(prompt: str, negative: str, cache: Path) -> None:
     from transformers import AutoTokenizer, UMT5EncoderModel
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, subfolder="tokenizer")
+    tokenizer = AutoTokenizer.from_pretrained(model_id, subfolder="tokenizer")
     text_encoder = UMT5EncoderModel.from_pretrained(
-        MODEL_ID, subfolder="text_encoder", torch_dtype=torch.bfloat16,
+        model_id, subfolder="text_encoder", torch_dtype=torch.bfloat16,
     ).to(device).eval()
 
     def encode(text: str) -> torch.Tensor:
@@ -124,14 +131,21 @@ def main() -> None:
                     help="Where to keep the encoded prompt (defaults next to --out)")
     ap.add_argument("--encode-only", action="store_true",
                     help="Internal: run phase 1 and exit")
+    ap.add_argument("--model", choices=tuple(_CHECKOUTS), default="5b",
+                    help="5b = TI2V-5B in bf16. 14b = I2V-A14B, which needs --gguf-dir "
+                         "because its bf16 weights do not fit this machine's RAM.")
+    ap.add_argument("--gguf-dir", type=Path, default=None,
+                    help="Folder holding the GGUF experts for --model 14b")
     ap.add_argument("--offload", choices=("model", "sequential", "none"), default="model",
                     help="model: whole modules on GPU when active (~9.3 GB for the "
                          "transformer alone, too much for 12 GB). sequential: one "
                          "submodule at a time, far less VRAM but much slower.")
     args = ap.parse_args()
 
+    model_id = resolve_model(args.model)
+
     if args.encode_only:
-        encode_prompts(args.prompt, args.negative_prompt, args.embeds_cache)
+        encode_prompts(args.prompt, args.negative_prompt, args.embeds_cache, model_id)
         return
 
     if not args.image or not args.out:
@@ -148,7 +162,7 @@ def main() -> None:
     proc = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--encode-only",
          "--prompt", args.prompt, "--negative-prompt", args.negative_prompt,
-         "--embeds-cache", str(cache)],
+         "--embeds-cache", str(cache), "--model", args.model],
         check=False,
     )
     if proc.returncode != 0 or not cache.exists():
@@ -161,11 +175,38 @@ def main() -> None:
     from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
     from diffusers.utils import export_to_video
 
-    print(f"phase 2: loading transformer + VAE from {MODEL_ID} ...")
+    print(f"phase 2: loading transformer + VAE from {model_id} ...")
     t0 = time.perf_counter()
-    vae = AutoencoderKLWan.from_pretrained(MODEL_ID, subfolder="vae", torch_dtype=torch.float32)
+    vae = AutoencoderKLWan.from_pretrained(model_id, subfolder="vae", torch_dtype=torch.float32)
+
+    extra: dict = {}
+    if args.gguf_dir:
+        # I2V-A14B is a mixture of experts: one transformer denoises the noisy
+        # early steps and a second the clean late ones, so both must be loaded.
+        # bf16 would be ~28 GB per pair; GGUF keeps them quantised on disk and
+        # dequantises per module during the forward pass, which is the only way
+        # 14B fits 31 GB of system RAM. Pipelines cannot read GGUF, only model
+        # classes, so the experts are built separately and injected.
+        from diffusers import GGUFQuantizationConfig, WanTransformer3DModel
+
+        def load_expert(marker: str, subfolder: str):
+            matches = sorted(args.gguf_dir.rglob(f"*{marker}*.gguf"))
+            if not matches:
+                raise SystemExit(f"no {marker} GGUF under {args.gguf_dir}")
+            print(f"  {subfolder} <- {matches[0].name}")
+            return WanTransformer3DModel.from_single_file(
+                str(matches[0]),
+                quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
+                torch_dtype=torch.bfloat16,
+                config=model_id,
+                subfolder=subfolder,
+            )
+
+        extra["transformer"] = load_expert("HighNoise", "transformer")
+        extra["transformer_2"] = load_expert("LowNoise", "transformer_2")
+
     pipe = WanImageToVideoPipeline.from_pretrained(
-        MODEL_ID, vae=vae, text_encoder=None, torch_dtype=torch.bfloat16,
+        model_id, vae=vae, text_encoder=None, torch_dtype=torch.bfloat16, **extra,
     )
     gc.collect()
     if args.offload == "sequential":

@@ -122,6 +122,9 @@ def main() -> None:
     ap.add_argument("--fps", type=int, default=16)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--offload", choices=("model", "sequential", "none"), default="model")
+    ap.add_argument("--gguf", type=Path, default=None,
+                    help="Path to a GGUF transformer (e.g. the 14B Q5_K_M). The rest of "
+                         "the pipeline still loads from --model-dir / MODEL_ID.")
     ap.add_argument("--embeds-cache", type=Path, default=None)
     ap.add_argument("--encode-only", action="store_true")
     args = ap.parse_args()
@@ -159,8 +162,28 @@ def main() -> None:
     print(f"phase 2: loading VACE from {MODEL_ID} ...")
     t0 = time.perf_counter()
     vae = AutoencoderKLWan.from_pretrained(MODEL_ID, subfolder="vae", torch_dtype=torch.float32)
+
+    transformer = None
+    if args.gguf:
+        # The 14B checkpoint is ~28 GB in bf16 and does not fit 31 GB of system
+        # RAM. GGUF keeps the weights quantised (Q5_K_M ≈ 11 GB) and dequantises
+        # per module during the forward pass, which is what makes 14B reachable
+        # on this box at all. Pipelines cannot load GGUF, only model classes, so
+        # the transformer is built separately and injected.
+        from diffusers import GGUFQuantizationConfig, WanVACETransformer3DModel
+
+        print(f"  transformer from GGUF: {args.gguf.name}")
+        transformer = WanVACETransformer3DModel.from_single_file(
+            str(args.gguf),
+            quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
+            torch_dtype=torch.bfloat16,
+            config=MODEL_ID,
+            subfolder="transformer",
+        )
+
     pipe = WanVACEPipeline.from_pretrained(
         MODEL_ID, vae=vae, text_encoder=None, torch_dtype=torch.bfloat16,
+        **({"transformer": transformer} if transformer is not None else {}),
     )
     pipe.scheduler = UniPCMultistepScheduler.from_config(
         pipe.scheduler.config, flow_shift=args.flow_shift,
